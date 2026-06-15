@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         env:
-          - minimized-calc
+          - fuyu-calc-battery-test
 
     steps:
       - name: Checkout

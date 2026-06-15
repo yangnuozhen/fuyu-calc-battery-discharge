@@ -1,7 +1,9 @@
-# Minimized Fuyu-Calc
+# Sci-Calc Aunt_nuozhen Ver.
 
-最小化版本的 [Fuyu-calc (sci-calc)](https://github.com/yangnuozhen/fuyu-calc)。
+基于 [shaoxiongduan/sci-calc](https://github.com/shaoxiongduan/sci-calc/commit/684103f791988aa53a99f67ef427c77e82818fa6) 的 Sci-Calc 固件魔改版本。
 
-删除了所有的实现细节，只保留了基础动画组件以及键盘支持。
+## 添加功能
 
-您可能仍需要自行实现菜单等基本 UI 实现。
+ - [x] 图形计算器
+ - [x] 统计计算器
+ - [x] 美化的 Stopwatch 界面

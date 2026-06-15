@@ -57,9 +57,15 @@ extern AnimationType menuEntry;
 extern AnimationType cursorScroll;
 extern AnimationType sliderMove;
 
+void initBatteryAdc();
 std::string getKeyString(uint16_t x);
 std::string numToStr(long double x);
 uint8_t getBatteryLevel();
 float getBatteryVoltage();
+float getBatteryVoltageRaw(uint8_t sampleCount = 24);
+float getBatteryVoltagePrecise(uint8_t sampleCount = 24);
+void resetBatteryVoltageFilter();
 std::string getBatteryPercentageStr();
+void performUpdate(Stream &updateSource, size_t updateSize);
+void updateFromFS(fs::FS &fs, std::string path);
 #endif

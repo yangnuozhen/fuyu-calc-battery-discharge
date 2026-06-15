@@ -1,4 +1,6 @@
 #include "Util.h"
+#include <esp32-hal-adc.h>
+#include <Update.h>
 
 bool sdAvailable = false;
 U8G2_SSD1322_NHD_256X64_F_4W_HW_SPI u8g2(U8G2_R0, SPI_CS, SPI_DC, SPI_RESET);
@@ -124,24 +126,102 @@ std::string numToStr(long double x)
     return ss.str();
 }
 const int ADC_PIN = 36;
-float filtered_voltage = -1.0; // 存储滤波后的电压历史值
-const float ALPHA = 0.15;      // 滤波系数 (0.0~1.0)，越小越平滑但响应变慢。0.15非常适合电池测压
+const uint8_t ADC_SAMPLE_COUNT = 24;
+float filtered_voltage = -1.0;
+const float ALPHA = 0.15f;
+const float BATTERY_DIVIDER_RATIO = 2.0f;
 
-// 瞬间返回的电压获取函数
-float getBatteryVoltage() {
-    // 1. 只读一次，无循环，无 delay (耗时约为几十微秒)
-    float adc_v = analogReadMilliVolts(ADC_PIN) / 1000.0;
-    float current_voltage = adc_v * 2.0; // 1:1 分压还原
+// Two-point linear calibration:
+// raw 2.30V -> true 2.80V
+// raw 3.50V -> true 4.20V
+// Adjust these four values if you collect better multimeter references.
+const float BATTERY_CALIBRATION_RAW_LOW = 2.30f;
+const float BATTERY_CALIBRATION_TRUE_LOW = 2.80f;
+const float BATTERY_CALIBRATION_RAW_HIGH = 3.50f;
+const float BATTERY_CALIBRATION_TRUE_HIGH = 4.00f;
 
-    // 2. 一阶低通滤波计算
-    if (filtered_voltage < 0.0) {
-        filtered_voltage = current_voltage; // 第一次运行，初始化
-    } else {
-        // 核心公式：本次滤波值 = ALPHA * 本次采样值 + (1 - ALPHA) * 上次滤波值
-        filtered_voltage = (ALPHA * current_voltage) + ((1.0 - ALPHA) * filtered_voltage);
+float calibrateBatteryVoltage(float rawVoltage)
+{
+    const float rawSpan = BATTERY_CALIBRATION_RAW_HIGH - BATTERY_CALIBRATION_RAW_LOW;
+    if (fabsf(rawSpan) < 0.001f)
+    {
+        return rawVoltage;
     }
 
-    return filtered_voltage; 
+    const float scale = (BATTERY_CALIBRATION_TRUE_HIGH - BATTERY_CALIBRATION_TRUE_LOW) / rawSpan;
+    const float offset = BATTERY_CALIBRATION_TRUE_LOW - (BATTERY_CALIBRATION_RAW_LOW * scale);
+    return (rawVoltage * scale) + offset;
+}
+
+void initBatteryAdc()
+{
+    pinMode(ADC_PIN, INPUT);
+    analogReadResolution(12);
+    analogSetPinAttenuation(ADC_PIN, ADC_11db);
+    analogSetWidth(12);
+    resetBatteryVoltageFilter();
+}
+
+void resetBatteryVoltageFilter()
+{
+    filtered_voltage = -1.0f;
+}
+
+float getBatteryVoltageRaw(uint8_t sampleCount)
+{
+    if (sampleCount == 0)
+    {
+        sampleCount = 1;
+    }
+
+    uint16_t minMv = UINT16_MAX;
+    uint16_t maxMv = 0;
+    uint32_t totalMv = 0;
+
+    for (uint8_t i = 0; i < sampleCount; ++i)
+    {
+        const uint16_t currentMv = analogReadMilliVolts(ADC_PIN);
+        totalMv += currentMv;
+        if (currentMv < minMv)
+        {
+            minMv = currentMv;
+        }
+        if (currentMv > maxMv)
+        {
+            maxMv = currentMv;
+        }
+    }
+
+    if (sampleCount > 2)
+    {
+        totalMv -= minMv;
+        totalMv -= maxMv;
+        sampleCount -= 2;
+    }
+
+    const float adcVoltage = static_cast<float>(totalMv) / static_cast<float>(sampleCount) / 1000.0f;
+    return adcVoltage * BATTERY_DIVIDER_RATIO;
+}
+
+float getBatteryVoltagePrecise(uint8_t sampleCount)
+{
+    return calibrateBatteryVoltage(getBatteryVoltageRaw(sampleCount));
+}
+
+float getBatteryVoltage()
+{
+    const float current_voltage = getBatteryVoltagePrecise(ADC_SAMPLE_COUNT);
+
+    if (filtered_voltage < 0.0f)
+    {
+        filtered_voltage = current_voltage;
+    }
+    else
+    {
+        filtered_voltage = (ALPHA * current_voltage) + ((1.0f - ALPHA) * filtered_voltage);
+    }
+
+    return filtered_voltage;
 }
 
 uint8_t getBatteryLevel()
@@ -186,4 +266,69 @@ std::string getBatteryPercentageStr()
 
     float percentage = (voltage - BATTERY_EMPTY_VOLTAGE) / (BATTERY_FULL_VOLTAGE - BATTERY_EMPTY_VOLTAGE) * 100;
     return (std::to_string(percentage) + "%");
+}
+
+
+void performUpdate(Stream &updateSource, size_t updateSize) {
+    if (Update.begin(updateSize)) {      
+        size_t written = Update.writeStream(updateSource);
+        if (written == updateSize) {
+            Serial.println("Written : " + String(written) + " successfully");
+        }
+        else {
+            Serial.println("Written only : " + String(written) + "/" + String(updateSize) + ". Retry?");
+        }
+        if (Update.end()) {
+            Serial.println("OTA done!");
+            if (Update.isFinished()) {
+                Serial.println("Update successfully completed. Rebooting.");
+            }
+            else {
+                Serial.println("Update not finished? Something went wrong!");
+            }
+        }
+        else {
+            Serial.println("Error Occurred. Error #: " + String(Update.getError()));
+        }
+
+    }
+    else {
+        Serial.println("Not enough space to begin OTA");
+    }
+}
+
+// check given FS for valid update.bin and perform update if available
+void updateFromFS(fs::FS &fs, std::string path) {
+    u8g2.clearBuffer();
+    u8g2.sendBuffer();
+    u8g2.drawButtonUTF8(128, 32, U8G2_BTN_HCENTER|U8G2_BTN_BW1, 34,  2,  3, ("writing " + path + " to ROM...").c_str());
+    
+    u8g2.sendBuffer();
+
+    File updateBin = fs.open(path.c_str());
+    if (updateBin) {
+        if(updateBin.isDirectory()){
+            Serial.println(("Error, " + path + " is not a file").c_str());
+            updateBin.close();
+            return;
+        }
+
+        size_t updateSize = updateBin.size();
+
+        if (updateSize > 0) {
+            Serial.println("Try to start update");
+            performUpdate(updateBin, updateSize);
+        }
+        else {
+            Serial.println("Error, file is empty");
+        }
+
+        updateBin.close();
+    
+        // whe finished remove the binary from sd card to indicate end of the process
+        //fs.remove("/update.bin");      
+    }
+    else {
+        Serial.println("Could not load update.bin from sd root");
+    }
 }

@@ -46,4 +46,6 @@ class Keyboard {
         Key keys[ROWCNT][COLCNT]; // [row][column]
 };
 
+extern Keyboard kb;
+
 #endif
